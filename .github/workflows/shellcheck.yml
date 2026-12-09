@@ -1,0 +1,26 @@
+name: Bash Static Analysis (ShellCheck)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'scripts/**/*.sh'
+      - '.github/workflows/shellcheck.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'scripts/**/*.sh'
+
+jobs:
+  lint:
+    name: Run ShellCheck on Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify ShellCheck version
+        run: shellcheck --version
+
+      - name: Lint all shell scripts
+        run: find scripts -type f -name '*.sh' -exec shellcheck -x -S warning {} +
