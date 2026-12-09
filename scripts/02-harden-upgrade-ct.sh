@@ -1,45 +1,119 @@
 cat << 'SELESAI' > /tmp/run.sh
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
 # ==========================================
 # SKRIP 2: UPGRADE PHP 8.6 & HARDENING (EDIT CTID SAJA)
 # ==========================================
 CTID="7017"
 
 # --- JANGAN UBAH DI BAWAH INI ---
+pct status "$CTID" >/dev/null 2>&1 || { echo "[BATAL] CTID $CTID tidak ditemukan."; exit 1; }
 CT_HOSTNAME=$(pct config "$CTID" | awk -F': ' '/^hostname:/{print $2}')
 IP_ONLY=$(pct config "$CTID" | awk -F'ip=' '/^net0:/{split($2,a,"/"); print a[1]}')
 CT_DOMAIN="${CT_HOSTNAME}.itk.ac.id"
 NEW_USER="vps-${CT_HOSTNAME}"
 
-if pct exec "$CTID" -- env DEBIAN_FRONTEND=noninteractive PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -s << 'EOF'
-set -e
+if pct exec "$CTID" -- env DEBIAN_FRONTEND=noninteractive NEW_USER="$NEW_USER" PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -s << 'EOF'
+set -Eeuo pipefail
 systemctl stop apt-daily.service apt-daily-upgrade.service unattended-upgrades 2>/dev/null || true
 while pgrep -x 'dpkg|apt|apt-get|unattended-upgr' >/dev/null; do sleep 2; done
 
+# 1. Update Sistem & Migrasi PHP 8.6
 dpkg --configure -a --force-confdef --force-confold
 apt-get update
 apt-get full-upgrade -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"
 
 PHP86_EXT=$(dpkg -l 'php8.4-*' 2>/dev/null | awk '/^ii/{print $2}' | sed 's/^php8\.4-/php8.6-/' | xargs -r apt-cache show --no-all-versions 2>/dev/null | awk '/^Package:/{print $2}' | tr '\n' ' ')
-apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" libapache2-mod-php8.6 php8.6-cli ${PHP86_EXT} ufw fail2ban
+apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" libapache2-mod-php8.6 php8.6-cli ${PHP86_EXT} ufw fail2ban unattended-upgrades
+
 update-alternatives --set php /usr/bin/php8.6
 for m in /etc/apache2/mods-enabled/php*.load; do [ -e "$m" ] && a2dismod "$(basename "$m" .load)"; done
-a2enmod php8.6
-sed -i 's/^upload_max_filesize = .*/upload_max_filesize = 32M/; s/^post_max_size = .*/post_max_size = 32M/; s/^memory_limit = .*/memory_limit = 256M/' /etc/php/8.6/apache2/php.ini
+a2enmod php8.6 headers
 
+# 2. Hardening PHP 8.6 (Web Apache)
+PHP_INI="/etc/php/8.6/apache2/php.ini"
+sed -i 's/^;\?upload_max_filesize = .*/upload_max_filesize = 32M/; s/^;\?post_max_size = .*/post_max_size = 32M/; s/^;\?memory_limit = .*/memory_limit = 256M/' "$PHP_INI"
+sed -i 's/^;\?expose_php = .*/expose_php = Off/; s/^;\?allow_url_include = .*/allow_url_include = Off/' "$PHP_INI"
+sed -i 's/^;\?disable_functions =.*/disable_functions = exec,passthru,shell_exec,system,proc_open,popen,parse_ini_file,show_source/' "$PHP_INI"
+
+# 3. Hardening Apache2 (Sembunyikan Versi & Header Keamanan)
+cat > /etc/apache2/conf-available/security-hardening.conf <<'APACHE'
+ServerTokens Prod
+ServerSignature Off
+TraceEnable Off
+Header always set X-Content-Type-Options "nosniff"
+Header always set X-Frame-Options "SAMEORIGIN"
+Header always set Referrer-Policy "strict-origin-when-cross-origin"
+APACHE
+a2enconf security-hardening >/dev/null
+
+# 4. Hardening Firewall (UFW)
 [ ! -f /proc/net/if_inet6 ] && sed -i 's/^IPV6=.*/IPV6=no/' /etc/default/ufw
-ufw allow 55551/tcp && ufw allow 80/tcp && ufw allow 443/tcp
+ufw default deny incoming
+ufw default allow outgoing
+ufw allow 55551/tcp
+ufw allow 80/tcp
+ufw allow 443/tcp
 ufw allow from 10.0.0.0/8 to any port 55545 proto tcp
 ufw --force enable
 
+# 5. Hardening Fail2ban (SSH & Apache Auth)
 BACKEND="auto"; [ ! -f /var/log/auth.log ] && BACKEND="systemd"
-printf "[sshd]\nenabled = true\nport = 55551\nbackend = %s\nmaxretry = 5\nbantime = 1h\n" "$BACKEND" > /etc/fail2ban/jail.local
+cat > /etc/fail2ban/jail.local <<F2B
+[DEFAULT]
+bantime = 1h
+findtime = 10m
+maxretry = 5
+
+[sshd]
+enabled = true
+port = 55551
+backend = ${BACKEND}
+maxretry = 3
+bantime = 2h
+
+[apache-auth]
+enabled = true
+port = http,https
+logpath = /var/log/apache2/*error.log
+maxretry = 5
+F2B
 systemctl enable --now fail2ban && systemctl restart fail2ban
 
+# 6. Hardening SSH & Webmin
+mkdir -p /etc/ssh/sshd_config.d
+grep -q '^Include /etc/ssh/sshd_config.d/\*\.conf' /etc/ssh/sshd_config || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
 sed -i 's/^#*PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
+cat > /etc/ssh/sshd_config.d/99-hardening.conf <<SSH
+PermitRootLogin no
+PermitEmptyPasswords no
+MaxAuthTries 3
+LoginGraceTime 30
+X11Forwarding no
+AllowAgentForwarding no
+ClientAliveInterval 300
+ClientAliveCountMax 2
+AllowUsers ${NEW_USER}
+SSH
+
 if [ -f /etc/webmin/miniserv.conf ] && grep -q '^allow=' /etc/webmin/miniserv.conf; then
   grep -q '10\.31\.252\.0/24' /etc/webmin/miniserv.conf || sed -i 's|^allow=\(.*\)|allow=\1 10.31.252.0/24|' /etc/webmin/miniserv.conf
 fi
+
+# 7. Sysctl Network Hardening & Patch Otomatis
+cat > /etc/sysctl.d/99-lxc-hardening.conf <<SYSCTL
+net.ipv4.conf.all.rp_filter = 1
+net.ipv4.conf.default.rp_filter = 1
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.default.accept_redirects = 0
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.icmp_echo_ignore_broadcasts = 1
+SYSCTL
+sysctl --system >/dev/null 2>&1 || true
+
 sshd -t && systemctl restart ssh apache2 mariadb webmin
+systemctl enable --now unattended-upgrades 2>/dev/null || true
 
 apt-get autoremove -y && apt-get clean
 rm -f /var/webmin/modules/system-status/* /var/webmin/modules/package-updates/* 2>/dev/null || true
@@ -68,7 +142,7 @@ then
 - repository db : custom repo mariadb ${MDB_MM} (terpasang ${META_MDB})
 
 ### Changelog
-- **$(date +%F):** Provisioning awal (\`${IP_ONLY}/22\`, domain \`${CT_DOMAIN}\`, akun \`${NEW_USER}\`), update penuh paket sistem (\`apt full-upgrade\`), peralihan PHP CLI & modul Apache2 dari 8.4 ke ${META_PHP}, serta aktivasi UFW, Fail2ban (SSH port 55551), dan hardening SSH (Root Diblokir, Password User Aktif)."
+- **$(date +%F):** Provisioning awal (\`${IP_ONLY}/22\`, domain \`${CT_DOMAIN}\`, akun \`${NEW_USER}\`), update penuh sistem, peralihan PHP CLI & Apache2 ke ${META_PHP}, serta hardening berlapis (UFW, Fail2ban SSH & Apache, SSH AllowUsers & Root Blocked, PHP/Apache security headers, unattended-upgrades)."
 
   pct reboot "$CTID"
   sleep 3
