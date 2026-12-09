@@ -1,37 +1,43 @@
-cat << 'SELESAI' > /tmp/run.sh
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# ==========================================
-# SKRIP 1: PROVISIONING AWAL CT (EDIT BAGIAN INI)
-# ==========================================
-TEMPLATE_ID="7499"
-CTID="7017"
-CT_HOSTNAME="nama-aplikasi"
-CT_IP="10.64.40.18/22"
-CT_GW="10.64.40.1"
-ROOT_PASS='GANTI_PASSWORD_ROOT'
-USER_PASS='GANTI_PASSWORD_USER'
-DB_ROOT_PASS='GANTI_PASSWORD_DB_ROOT'
-DB_USER_PASS='GANTI_PASSWORD_DB_USER'
+# ==============================================================================
+# Script 01: Proxmox VE LXC Provisioning & Privilege Isolation
+# ==============================================================================
+TEMPLATE_ID="9000"
+CTID="101"
+CT_HOSTNAME="web-app-01"
+CT_IP="10.10.10.20/24"
+CT_GW="10.10.10.1"
+DNS_SERVER="1.1.1.1"
+BASE_DOMAIN="example.com"
+TIMEZONE="UTC"
 
-# --- JANGAN UBAH DI BAWAH INI ---
+ROOT_PASS='CHANGE_ME_ROOT_PASS'
+USER_PASS='CHANGE_ME_USER_PASS'
+DB_ROOT_PASS='CHANGE_ME_DB_ROOT_PASS'
+DB_USER_PASS='CHANGE_ME_DB_USER_PASS'
+
+# --- Internal Execution Logic (Do Not Edit Below) ---
 CT_HOSTNAME="${CT_HOSTNAME,,}"
-[[ "$CT_IP" != */* ]] && CT_IP="${CT_IP}/22"
+[[ "$CT_IP" != */* ]] && CT_IP="${CT_IP}/24"
 IP_ONLY="${CT_IP%%/*}"
-CT_DOMAIN="${CT_HOSTNAME}.itk.ac.id"
+CT_DOMAIN="${CT_HOSTNAME}.${BASE_DOMAIN}"
 NEW_USER="vps-${CT_HOSTNAME}"
 SECRET_FILE=""
 
-cleanup() { [ -n "$SECRET_FILE" ] && rm -f "$SECRET_FILE"; }
+cleanup() {
+  [ -n "$SECRET_FILE" ] && rm -f "$SECRET_FILE"
+}
 trap cleanup EXIT
 
-# 1. Validasi Awal (Preflight) & Kunci Proses Ganda
-[[ "$CTID" =~ ^[0-9]+$ ]] || { echo "[BATAL] CTID harus angka."; exit 1; }
-[[ "$TEMPLATE_ID" =~ ^[0-9]+$ ]] || { echo "[BATAL] TEMPLATE_ID harus angka."; exit 1; }
-[[ "$CT_HOSTNAME" =~ ^[a-z0-9]([a-z0-9-]{0,24}[a-z0-9])?$ ]] || { echo "[BATAL] Format hostname tidak valid."; exit 1; }
+# 1. Preflight Validation & Concurrency Lock
+[[ "$CTID" =~ ^[0-9]+$ ]] || { echo "[ABORT] CTID must be numeric."; exit 1; }
+[[ "$TEMPLATE_ID" =~ ^[0-9]+$ ]] || { echo "[ABORT] TEMPLATE_ID must be numeric."; exit 1; }
+[[ "$CT_HOSTNAME" =~ ^[a-z0-9]([a-z0-9-]{0,24}[a-z0-9])?$ ]] || { echo "[ABORT] Invalid hostname format."; exit 1; }
+
 for p in "$ROOT_PASS" "$USER_PASS" "$DB_ROOT_PASS" "$DB_USER_PASS"; do
-  [[ -n "$p" && "$p" != GANTI_PASSWORD_* ]] || { echo "[BATAL] Isi semua 4 password dari Teampass terlebih dahulu."; exit 1; }
+  [[ -n "$p" && "$p" != CHANGE_ME_* ]] || { echo "[ABORT] Replace all CHANGE_ME_* placeholders before running."; exit 1; }
 done
 
 python3 - "$CT_IP" "$CT_GW" <<'PY'
@@ -41,25 +47,32 @@ try:
     gw = ipaddress.ip_address(sys.argv[2])
     assert iface.version == 4 and gw.version == 4 and gw in iface.network
 except Exception:
-    print("[BATAL] Format CT_IP atau CT_GW tidak valid / beda subnet.")
+    print("[ABORT] Invalid IP/CIDR or Gateway is outside the target subnet.")
     sys.exit(1)
 PY
 
-[[ -f "/etc/pve/lxc/${TEMPLATE_ID}.conf" ]] || { echo "[BATAL] Template $TEMPLATE_ID tidak ditemukan."; exit 1; }
+[[ -f "/etc/pve/lxc/${TEMPLATE_ID}.conf" ]] || { echo "[ABORT] Template CTID $TEMPLATE_ID not found."; exit 1; }
 if pct status "$CTID" >/dev/null 2>&1; then
-  echo "[BATAL] CTID $CTID sudah ada! Ganti CTID di Notepad lalu paste ulang."
+  echo "[ABORT] CTID $CTID already exists. Choose an unused CTID."
   exit 1
 fi
 
 exec 9>"/run/lock/ct-provision-${CTID}.lock"
-flock -n 9 || { echo "[BATAL] Provisioning CT $CTID sedang berjalan di sesi lain."; exit 1; }
+flock -n 9 || { echo "[ABORT] Provisioning for CT $CTID is already running in another session."; exit 1; }
 
-# 2. Clone & Konfigurasi Network
+# 2. Clone & Configure LXC Resources
 pct clone "$TEMPLATE_ID" "$CTID" --hostname "$CT_HOSTNAME" --full 1
 BASE_NET0=$(pct config "$CTID" | awk -F': ' '/^net0:/{print $2}' | tr ',' '\n' | grep -vE '^(ip|gw)=' | paste -sd,)
-pct set "$CTID" -hostname "$CT_HOSTNAME" -cores 1 -memory 2048 -swap 512 -net0 "${BASE_NET0},ip=${CT_IP},gw=${CT_GW}" -nameserver 10.64.24.1 -onboot 1
+pct set "$CTID" \
+  -hostname "$CT_HOSTNAME" \
+  -cores 1 \
+  -memory 2048 \
+  -swap 512 \
+  -net0 "${BASE_NET0},ip=${CT_IP},gw=${CT_GW}" \
+  -nameserver "$DNS_SERVER" \
+  -onboot 1
 
-# 3. Kirim Kredensial via File Rahasia (chmod 600)
+# 3. Transfer Secrets via Ephemeral File (chmod 600)
 SECRET_FILE="$(mktemp)"
 chmod 600 "$SECRET_FILE"
 cat > "$SECRET_FILE" <<EOF
@@ -71,15 +84,16 @@ CT_HOSTNAME=$(printf '%q' "$CT_HOSTNAME")
 IP_ONLY=$(printf '%q' "$IP_ONLY")
 CT_DOMAIN=$(printf '%q' "$CT_DOMAIN")
 NEW_USER=$(printf '%q' "$NEW_USER")
+TIMEZONE=$(printf '%q' "$TIMEZONE")
 EOF
 
 pct start "$CTID"
-for i in $(seq 1 20); do pct exec "$CTID" -- true 2>/dev/null && break; sleep 1; done
+for _ in $(seq 1 20); do pct exec "$CTID" -- true 2>/dev/null && break; sleep 1; done
 pct push "$CTID" "$SECRET_FILE" /run/ct-provision-secrets
 pct exec "$CTID" -- chmod 600 /run/ct-provision-secrets
 rm -f "$SECRET_FILE" && SECRET_FILE=""
 
-# 4. Konfigurasi Internal CT
+# 4. Internal Container Configuration
 pct exec "$CTID" -- bash -s << 'EOF'
 set -Eeuo pipefail
 TEMP_CNF=""
@@ -88,15 +102,18 @@ remote_cleanup() {
   [ -n "$TEMP_CNF" ] && rm -f "$TEMP_CNF"
 }
 trap remote_cleanup EXIT
+
+# shellcheck source=/dev/null
 source /run/ct-provision-secrets
 
 systemctl stop apt-daily.service apt-daily-upgrade.service unattended-upgrades 2>/dev/null || true
 hostnamectl set-hostname "$CT_HOSTNAME" 2>/dev/null || hostname "$CT_HOSTNAME"
 echo "$CT_HOSTNAME" > /etc/hostname
-timedatectl set-timezone Asia/Makassar 2>/dev/null || true
-sed -i "/kapuas\.local/d; /10\.64\.12\.100/d; /\bdebian13\b/d; /\b${CT_HOSTNAME}\b/d" /etc/hosts
+timedatectl set-timezone "$TIMEZONE" 2>/dev/null || true
+sed -i "/\bdebian13\b/d; /\b${CT_HOSTNAME}\b/d" /etc/hosts
 echo "${IP_ONLY} ${CT_DOMAIN} ${CT_HOSTNAME}" >> /etc/hosts
 
+# OS User Setup
 passwd -u root 2>/dev/null || true
 usermod -s /bin/bash root
 echo "root:${ROOT_PASS}" | chpasswd
@@ -111,11 +128,13 @@ fi
 echo "${NEW_USER}:${USER_PASS}" | chpasswd
 usermod -aG sudo,www-data "$NEW_USER"
 
+# Webmin ACL Alignment (If Installed)
 [ -f /etc/webmin/miniserv.users ] && sed -i "s/^vps-debian13:[^:]*/${NEW_USER}:x/; s/^${NEW_USER}:[^:]*/${NEW_USER}:x/; s/^root:[^:]*/root:x/" /etc/webmin/miniserv.users
 [ -f /etc/webmin/webmin.acl ] && sed -i "s/^vps-debian13:/${NEW_USER}:/" /etc/webmin/webmin.acl
 
+# MariaDB Configuration via Hex-Encoded SQL
 systemctl enable --now mariadb
-for i in $(seq 1 15); do mysqladmin ping --silent 2>/dev/null && break; sleep 1; done
+for _ in $(seq 1 15); do mysqladmin ping --silent 2>/dev/null && break; sleep 1; done
 
 if mariadb -u root -e "SELECT 1" >/dev/null 2>&1; then
   DB_CMD=(mariadb -u root)
@@ -147,15 +166,16 @@ if [ -f /etc/webmin/mysql/config ]; then
   mv /etc/webmin/mysql/config.tmp /etc/webmin/mysql/config && chmod 600 /etc/webmin/mysql/config
 fi
 
+# Apache2 VirtualHost Setup
 WEBROOT="/var/www/html"
 mkdir -p "$WEBROOT" && chown -R "${NEW_USER}:www-data" "$WEBROOT" && chmod 2775 "$WEBROOT"
-printf "<VirtualHost *:80>\n    ServerName %s\n    ServerAlias www.%s\n    DocumentRoot %s\n    <Directory %s>\n        Options -Indexes +FollowSymLinks\n        AllowOverride All\n        Require all granted\n    </Directory>\n    ErrorLog \${APACHE_LOG_DIR}/%s-error.log\n    CustomLog \${APACHE_LOG_DIR}/%s-access.log combined\n</VirtualHost>\n" "$CT_DOMAIN" "$CT_DOMAIN" "$WEBROOT" "$WEBROOT" "$CT_DOMAIN" "$CT_DOMAIN" > "/etc/apache2/sites-available/${CT_DOMAIN}.conf"
+printf "<VirtualHost *:80>\n    ServerName %s\n    ServerAlias www.%s\n    DocumentRoot %s\n    <Directory %s>\n        Options -Indexes +FollowSymLinks\n        AllowOverride All\n        Require all granted\n    </Directory>\n    ErrorLog \${APACHE_LOG_DIR}/%s-error.log\n    CustomLog \${APACHE_LOG_DIR}/%s-access.log combined\n</VirtualHost>\n" \
+  "$CT_DOMAIN" "$CT_DOMAIN" "$WEBROOT" "$WEBROOT" "$CT_DOMAIN" "$CT_DOMAIN" > "/etc/apache2/sites-available/${CT_DOMAIN}.conf"
+
 a2enmod rewrite >/dev/null 2>&1 || true
 a2dissite 000-default.conf >/dev/null 2>&1 || true
 a2ensite "${CT_DOMAIN}.conf" >/dev/null
 systemctl restart apache2 mariadb webmin 2>/dev/null || true
 EOF
 
-echo "OK: CT $CTID ($CT_DOMAIN | User: $NEW_USER | DB: Global Admin | Root: /var/www/html) siap lanjut ke Skrip 2"
-SELESAI
-bash /tmp/run.sh; rm -f /tmp/run.sh
+echo "[OK] CT $CTID ($CT_DOMAIN | Admin: $NEW_USER | Webroot: /var/www/html) is ready for Script 02."
