@@ -1,3 +1,4 @@
+cat << 'SELESAI' > /tmp/run.sh
 # ==========================================
 # SKRIP 2: UPGRADE PHP 8.6 & HARDENING (EDIT CTID SAJA)
 # ==========================================
@@ -76,3 +77,5 @@ then
 else
   echo "[GAGAL] Cek baris error di atas."
 fi
+SELESAI
+bash /tmp/run.sh; rm -f /tmp/run.sh

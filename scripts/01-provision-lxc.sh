@@ -1,3 +1,4 @@
+cat << 'SELESAI' > /tmp/run.sh
 # ==========================================
 # SKRIP 1: PROVISIONING AWAL CT (EDIT BAGIAN INI)
 # ==========================================
@@ -53,7 +54,9 @@ usermod -aG sudo,www-data "$NEW_USER"
 
 systemctl enable --now mariadb
 for i in $(seq 1 15); do mysqladmin ping --silent 2>/dev/null && break; sleep 1; done
-ESC_R="${DB_ROOT_PASS//\'/\'\'}"; ESC_U="${DB_USER_PASS//\'/\'\'}"
+bs='\'; q="'"
+ESC_R="${DB_ROOT_PASS//$bs/$bs$bs}"; ESC_R="${ESC_R//$q/$q$q}"
+ESC_U="${DB_USER_PASS//$bs/$bs$bs}"; ESC_U="${ESC_U//$q/$q$q}"
 SQL="CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE USER IF NOT EXISTS '${NEW_USER}'@'localhost' IDENTIFIED BY '${ESC_U}'; ALTER USER '${NEW_USER}'@'localhost' IDENTIFIED BY '${ESC_U}'; GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${NEW_USER}'@'localhost'; ALTER USER 'root'@'localhost' IDENTIFIED BY '${ESC_R}'; FLUSH PRIVILEGES;"
 mariadb -e "$SQL" 2>/dev/null || mariadb -u root -p"${DB_ROOT_PASS}" -e "$SQL"
 
@@ -75,3 +78,5 @@ EOF
 
   echo "OK: CT $CTID ($CT_DOMAIN | User: $NEW_USER | DB: $DB_NAME | Root: /var/www/${CT_DOMAIN}) siap lanjut ke Skrip 2"
 fi
+SELESAI
+bash /tmp/run.sh; rm -f /tmp/run.sh
