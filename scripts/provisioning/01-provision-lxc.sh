@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+cat << 'EOF' > /tmp/run.sh
+#!/usr/bin/env bash
 set -Eeuo pipefail
 
 # ==============================================================================
@@ -75,7 +77,7 @@ pct set "$CTID" \
 # 3. Transfer Secrets via Ephemeral File (chmod 600)
 SECRET_FILE="$(mktemp)"
 chmod 600 "$SECRET_FILE"
-cat > "$SECRET_FILE" <<EOF
+cat > "$SECRET_FILE" <<SECRET_EOF
 ROOT_PASS=$(printf '%q' "$ROOT_PASS")
 USER_PASS=$(printf '%q' "$USER_PASS")
 DB_ROOT_PASS=$(printf '%q' "$DB_ROOT_PASS")
@@ -85,7 +87,7 @@ IP_ONLY=$(printf '%q' "$IP_ONLY")
 CT_DOMAIN=$(printf '%q' "$CT_DOMAIN")
 NEW_USER=$(printf '%q' "$NEW_USER")
 TIMEZONE=$(printf '%q' "$TIMEZONE")
-EOF
+SECRET_EOF
 
 pct start "$CTID"
 for _ in $(seq 1 20); do pct exec "$CTID" -- true 2>/dev/null && break; sleep 1; done
@@ -94,7 +96,7 @@ pct exec "$CTID" -- chmod 600 /run/ct-provision-secrets
 rm -f "$SECRET_FILE" && SECRET_FILE=""
 
 # 4. Internal Container Configuration
-pct exec "$CTID" -- bash -s << 'EOF'
+pct exec "$CTID" -- bash -s << 'INNER_EOF'
 set -Eeuo pipefail
 TEMP_CNF=""
 remote_cleanup() {
@@ -128,8 +130,16 @@ fi
 echo "${NEW_USER}:${USER_PASS}" | chpasswd
 usermod -aG sudo,www-data "$NEW_USER"
 
-# Webmin ACL Alignment (If Installed)
-[ -f /etc/webmin/miniserv.users ] && sed -i "s/^vps-debian13:[^:]*/${NEW_USER}:x/; s/^${NEW_USER}:[^:]*/${NEW_USER}:x/; s/^root:[^:]*/root:x/" /etc/webmin/miniserv.users
+# Webmin ACL Alignment (Preserve Password Hash / PAM Token)
+if [ -f /etc/webmin/miniserv.users ]; then
+  awk -F: -v old="vps-debian13" -v new="$NEW_USER" '
+    BEGIN { OFS=":" }
+    $1 == old { $1=new }
+    { print }
+  ' /etc/webmin/miniserv.users > /etc/webmin/miniserv.users.tmp
+  install -o root -g root -m 600 /etc/webmin/miniserv.users.tmp /etc/webmin/miniserv.users
+  rm -f /etc/webmin/miniserv.users.tmp
+fi
 [ -f /etc/webmin/webmin.acl ] && sed -i "s/^vps-debian13:/${NEW_USER}:/" /etc/webmin/webmin.acl
 
 # MariaDB Configuration via Hex-Encoded SQL
@@ -176,6 +186,9 @@ a2enmod rewrite >/dev/null 2>&1 || true
 a2dissite 000-default.conf >/dev/null 2>&1 || true
 a2ensite "${CT_DOMAIN}.conf" >/dev/null
 systemctl restart apache2 mariadb webmin 2>/dev/null || true
-EOF
+INNER_EOF
 
+echo ""
 echo "[OK] CT $CTID ($CT_DOMAIN | Admin: $NEW_USER | Webroot: /var/www/html) is ready for Script 02."
+EOF
+bash /tmp/run.sh && rm -f /tmp/run.sh
