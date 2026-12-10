@@ -86,7 +86,26 @@ fi
 
 # 4. MariaDB Memory Cap
 if [ -d /etc/mysql/mariadb.conf.d ] && systemctl is-active --quiet mariadb 2>/dev/null; then
-  cat > /etc/mysql/mariadb.conf.d/99-lxc-memory.cnf <<MDB # -p /etc/systemd/journald.conf.d 5. Journald Limit MDB Size [mysqld] cat fi innodb_buffer_pool_size="${MARIADB_BUFFER_POOL}" mariadb max_connections="30" max_heap_table_size="16M" mkdir performance_schema="OFF" restart systemctl table_open_cache="128" tmp_table_size="16M"> /etc/systemd/journald.conf.d/99-lxc-limit.conf <<JRN 2 JRN RuntimeMaxUse="50M" SystemMaxUse="${JOURNAL_MAX_USE}" [Journal] restart systemctl systemd-journald>/dev/null || true
+  cat > /etc/mysql/mariadb.conf.d/99-lxc-memory.cnf << MDB
+[mysqld]
+innodb_buffer_pool_size = ${MARIADB_BUFFER_POOL}
+max_connections = 30
+table_open_cache = 128
+tmp_table_size = 16M
+max_heap_table_size = 16M
+performance_schema = OFF
+MDB
+  systemctl restart mariadb
+fi
+
+# 5. Journald Size Limit
+mkdir -p /etc/systemd/journald.conf.d
+cat > /etc/systemd/journald.conf.d/99-lxc-limit.conf << JRN
+[Journal]
+SystemMaxUse=${JOURNAL_MAX_USE}
+RuntimeMaxUse=50M
+JRN
+systemctl restart systemd-journald 2>/dev/null || true
 INNER_EOF
 
   sleep 1
