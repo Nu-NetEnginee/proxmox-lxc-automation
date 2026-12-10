@@ -152,7 +152,7 @@ if [ -f /etc/webmin/miniserv.conf ] && grep -q '^allow=' /etc/webmin/miniserv.co
   done
 fi
 
-# 7. Kernel Sysctl Hardening & Automated Security Patches
+# 7. Kernel Sysctl Hardening & Conflict-Free Service Restarts
 cat > /etc/sysctl.d/99-lxc-hardening.conf <<SYSCTL
 net.ipv4.conf.all.rp_filter = 1
 net.ipv4.conf.default.rp_filter = 1
@@ -164,12 +164,21 @@ SYSCTL
 sysctl --system >/dev/null 2>&1 || true
 
 sshd -t
-if systemctl is-active --quiet ssh.socket 2>/dev/null; then
-  systemctl restart ssh.socket
+if systemctl list-unit-files ssh.socket >/dev/null 2>&1; then
+  systemctl stop ssh.service 2>/dev/null || true
+  if ! systemctl restart ssh.socket 2>/dev/null; then
+    systemctl disable --now ssh.socket 2>/dev/null || true
+    systemctl enable --now ssh.service
+    systemctl restart ssh.service
+  fi
 else
   systemctl restart ssh
 fi
-systemctl restart apache2 mariadb webmin
+
+apachectl configtest
+systemctl stop apache2 2>/dev/null || true
+systemctl start apache2
+systemctl restart mariadb webmin
 systemctl enable --now unattended-upgrades 2>/dev/null || true
 
 # 8. PHP-FPM Runtime Verification via HTTP
@@ -222,7 +231,7 @@ then
   pct reboot "$CTID"
   sleep 3
   for _ in $(seq 1 30); do pct exec "$CTID" -- systemctl is-active --quiet webmin 2>/dev/null && break; sleep 1; done
-  pct exec "$CTID" -- bash -c "echo 'IP & Mask  : '\$(ip -4 -o addr show eth0 | awk '{print \$4}') && echo 'Sudo User  : '\$(getent group sudo | cut -d: -f4) && echo 'SSH Listen : '\$(ss -lntp | awk '/:${SSH_PORT}/ {print \$4; exit}') && echo 'UFW        : '\$(ufw status | head -n1) && echo 'Fail2ban   : '\$(systemctl is-active fail2ban) && echo 'PHP-FPM    : '\$(systemctl is-active php8.6-fpm) && echo 'Apache MPM : '\$(apachectl -M 2>/dev/null | awk '/mpm_/ {print \$1}') && echo 'Webmin     : '\$(systemctl is-active webmin)"
+  pct exec "$CTID" -- bash -c "echo 'Domain     : '\$(hostname -f) && echo 'IP & Mask  : '\$(ip -4 -o addr show eth0 | awk '{print \$4}') && echo 'Sudo User  : '\$(getent group sudo | cut -d: -f4) && echo 'SSH Listen : '\$(ss -lntp | awk '/:${SSH_PORT}/ {print \$4; exit}') && echo 'UFW        : '\$(ufw status | head -n1) && echo 'Fail2ban   : '\$(systemctl is-active fail2ban) && echo 'PHP-FPM    : '\$(systemctl is-active php8.6-fpm) && echo 'Apache MPM : '\$(apachectl -M 2>/dev/null | awk '/mpm_/ {print \$1}') && echo 'Webmin     : '\$(systemctl is-active webmin)"
 else
   echo "[FAILED] Check error output above."
 fi

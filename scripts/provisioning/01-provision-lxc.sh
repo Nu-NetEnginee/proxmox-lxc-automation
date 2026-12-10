@@ -62,11 +62,12 @@ fi
 exec 9>"/run/lock/ct-provision-${CTID}.lock"
 flock -n 9 || { echo "[ABORT] Provisioning for CT $CTID is already running in another session."; exit 1; }
 
-# 2. Clone & Configure LXC Resources
+# 2. Clone & Configure LXC Resources (Including Searchdomain Override)
 pct clone "$TEMPLATE_ID" "$CTID" --hostname "$CT_HOSTNAME" --full 1
 BASE_NET0=$(pct config "$CTID" | awk -F': ' '/^net0:/{print $2}' | tr ',' '\n' | grep -vE '^(ip|gw)=' | paste -sd,)
 pct set "$CTID" \
   -hostname "$CT_HOSTNAME" \
+  -searchdomain "$BASE_DOMAIN" \
   -cores 1 \
   -memory 2048 \
   -swap 512 \
