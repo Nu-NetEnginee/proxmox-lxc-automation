@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-cat << 'EOF' > /tmp/run.sh
+cat << 'EOF' > /tmp/01-provision-lxc.sh
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
@@ -53,7 +53,12 @@ except Exception:
     sys.exit(1)
 PY
 
-[[ -f "/etc/pve/lxc/${TEMPLATE_ID}.conf" ]] || { echo "[ABORT] Template CTID $TEMPLATE_ID not found."; exit 1; }
+TEMPLATE_CONF="/etc/pve/lxc/${TEMPLATE_ID}.conf"
+[[ -f "$TEMPLATE_CONF" ]] || { echo "[ABORT] Template CTID $TEMPLATE_ID not found."; exit 1; }
+if grep -q '^lock:' "$TEMPLATE_CONF"; then
+  echo "[ABORT] Template CTID $TEMPLATE_ID is currently locked ($(grep '^lock:' "$TEMPLATE_CONF"))."
+  exit 1
+fi
 if pct status "$CTID" >/dev/null 2>&1; then
   echo "[ABORT] CTID $CTID already exists. Choose an unused CTID."
   exit 1
@@ -78,20 +83,7 @@ pct set "$CTID" \
 # 3. Transfer Secrets via Ephemeral File (chmod 600)
 SECRET_FILE="$(mktemp)"
 chmod 600 "$SECRET_FILE"
-cat > "$SECRET_FILE" <<SECRET_EOF
-ROOT_PASS=$(printf '%q' "$ROOT_PASS")
-USER_PASS=$(printf '%q' "$USER_PASS")
-DB_ROOT_PASS=$(printf '%q' "$DB_ROOT_PASS")
-DB_USER_PASS=$(printf '%q' "$DB_USER_PASS")
-CT_HOSTNAME=$(printf '%q' "$CT_HOSTNAME")
-IP_ONLY=$(printf '%q' "$IP_ONLY")
-CT_DOMAIN=$(printf '%q' "$CT_DOMAIN")
-NEW_USER=$(printf '%q' "$NEW_USER")
-TIMEZONE=$(printf '%q' "$TIMEZONE")
-SECRET_EOF
-
-pct start "$CTID"
-for _ in $(seq 1 20); do pct exec "$CTID" -- true 2>/dev/null && break; sleep 1; done
+cat > "$SECRET_FILE" <<SECRET_EOF "$CTID" "$CT_DOMAIN") "$CT_HOSTNAME") "$DB_ROOT_PASS") "$DB_USER_PASS") "$IP_ONLY") "$NEW_USER") "$ROOT_PASS") "$TIMEZONE") "$USER_PASS") $(seq '%q' -- 1 2 20); CT_DOMAIN="$(printf" CT_HOSTNAME="$(printf" DB_ROOT_PASS="$(printf" DB_USER_PASS="$(printf" IP_ONLY="$(printf" NEW_USER="$(printf" ROOT_PASS="$(printf" SECRET_EOF TIMEZONE="$(printf" USER_PASS="$(printf" _ do exec for in pct start true>/dev/null && break; sleep 1; done
 pct push "$CTID" "$SECRET_FILE" /run/ct-provision-secrets
 pct exec "$CTID" -- chmod 600 /run/ct-provision-secrets
 rm -f "$SECRET_FILE" && SECRET_FILE=""
@@ -131,7 +123,7 @@ fi
 echo "${NEW_USER}:${USER_PASS}" | chpasswd
 usermod -aG sudo,www-data "$NEW_USER"
 
-# Webmin ACL Alignment (Preserve Password Hash / PAM Token)
+# Webmin ACL Alignment & Root Webmin Denial (Tier-1 Isolation)
 if [ -f /etc/webmin/miniserv.users ]; then
   awk -F: -v old="vps-debian13" -v new="$NEW_USER" '
     BEGIN { OFS=":" }
@@ -142,6 +134,10 @@ if [ -f /etc/webmin/miniserv.users ]; then
   rm -f /etc/webmin/miniserv.users.tmp
 fi
 [ -f /etc/webmin/webmin.acl ] && sed -i "s/^vps-debian13:/${NEW_USER}:/" /etc/webmin/webmin.acl
+if [ -f /etc/webmin/miniserv.conf ]; then
+  sed -i '/^denyusers=/d' /etc/webmin/miniserv.conf
+  echo "denyusers=root" >> /etc/webmin/miniserv.conf
+fi
 
 # MariaDB Configuration via Hex-Encoded SQL
 systemctl enable --now mariadb
@@ -158,19 +154,7 @@ fi
 DB_ROOT_HEX="$(printf '%s' "$DB_ROOT_PASS" | od -An -tx1 | tr -d ' \n')"
 DB_USER_HEX="$(printf '%s' "$DB_USER_PASS" | od -An -tx1 | tr -d ' \n')"
 
-"${DB_CMD[@]}" <<SQL
-SET @s1 = CONCAT("CREATE USER IF NOT EXISTS '${NEW_USER}'@'localhost' IDENTIFIED BY ", QUOTE(CONVERT(0x${DB_USER_HEX} USING utf8mb4)));
-PREPARE stmt FROM @s1; EXECUTE stmt; DEALLOCATE PREPARE stmt;
-SET @s2 = CONCAT("ALTER USER '${NEW_USER}'@'localhost' IDENTIFIED BY ", QUOTE(CONVERT(0x${DB_USER_HEX} USING utf8mb4)));
-PREPARE stmt FROM @s2; EXECUTE stmt; DEALLOCATE PREPARE stmt;
-GRANT ALL PRIVILEGES ON *.* TO '${NEW_USER}'@'localhost' WITH GRANT OPTION;
-
-SET @s3 = CONCAT("ALTER USER 'root'@'localhost' IDENTIFIED BY ", QUOTE(CONVERT(0x${DB_ROOT_HEX} USING utf8mb4)));
-PREPARE stmt FROM @s3; EXECUTE stmt; DEALLOCATE PREPARE stmt;
-FLUSH PRIVILEGES;
-SQL
-
-printf "[client]\nuser=root\npassword=%s\n" "$DB_ROOT_PASS" > /root/.my.cnf && chmod 600 /root/.my.cnf
+"${DB_CMD[@]}" <<SQL " "$DB_ROOT_PASS" ", "[client]\nuser="root\npassword=%s\n" '${NEW_USER}'@'localhost' 'root'@'localhost' *.* @s1="CONCAT(" @s1; @s2="CONCAT(" @s2; @s3="CONCAT(" @s3; ALL ALTER" BY CREATE" DEALLOCATE EXECUTE EXISTS FLUSH FROM GRANT IDENTIFIED IF NOT ON OPTION; PREPARE PRIVILEGES PRIVILEGES; QUOTE(CONVERT(0x${DB_ROOT_HEX} QUOTE(CONVERT(0x${DB_USER_HEX} SET SQL TO USER USING WITH printf stmt stmt; utf8mb4)));> /root/.my.cnf && chmod 600 /root/.my.cnf
 if [ -f /etc/webmin/mysql/config ]; then
   grep -vE '^(login|pass)=' /etc/webmin/mysql/config > /etc/webmin/mysql/config.tmp
   printf "login=root\npass=%s\n" "$DB_ROOT_PASS" >> /etc/webmin/mysql/config.tmp
@@ -192,4 +176,4 @@ INNER_EOF
 echo ""
 echo "[OK] CT $CTID ($CT_DOMAIN | Admin: $NEW_USER | Webroot: /var/www/html) is ready for Script 02."
 EOF
-bash /tmp/run.sh && rm -f /tmp/run.sh
+bash /tmp/01-provision-lxc.sh && rm -f /tmp/01-provision-lxc.sh

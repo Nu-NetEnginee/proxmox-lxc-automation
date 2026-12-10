@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+cat << 'EOF' > /tmp/patch-existing-fleet.sh
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# ==============================================================================
+# Ops Fleet Patch: Retrofit Memory Limits & Webmin/SSH Hardening to Active CTs
+# ==============================================================================
+WEBMIN_ALLOW_CIDR="10.10.0.0/16 192.168.100.0/24"
+EXCLUDE_CTIDS="9000"
+PHP_FPM_MAX_CHILDREN="6"
+MARIADB_BUFFER_POOL="128M"
+JOURNAL_MAX_USE="100M"
+
+[[ $EUID -eq 0 ]] || { echo "[ERROR] Run as root on the Proxmox VE host."; exit 1; }
+
+is_excluded() {
+  local target="$1"
+  for ex in $EXCLUDE_CTIDS; do
+    [[ "$target" == "$ex" ]] && return 0
+  done
+  return 1
+}
+
+printf "%-6s %-18s %-12s %-12s %-28s\n" "CTID" "HOSTNAME" "RAM_BEFORE" "RAM_AFTER" "STATUS"
+printf "%-6s %-18s %-12s %-12s %-28s\n" "----" "--------" "----------" "---------" "------"
+
+mapfile -t CT_LIST < <(pct list | awk 'NR>1 {print $1}' | sort -n)
+
+for ct in "${CT_LIST[@]}"; do
+  if is_excluded "$ct" || pct config "$ct" | grep -q '^template: 1'; then
+    continue
+  fi
+
+  status=$(pct status "$ct" | awk '{print $2}')
+  name=$(pct config "$ct" | awk -F': ' '/^hostname:/{print $2}')
+
+  if [ "$status" != "running" ]; then
+    printf "%-6s %-18s %-12s %-12s %-28s\n" "$ct" "${name:-N/A}" "-" "-" "SKIPPED ($status)"
+    continue
+  fi
+
+  ram_before=$(pct exec "$ct" -- free -m 2>/dev/null | awk '/^Mem:/{print $3"MB"}')
+
+  pct exec "$ct" -- env \
+    WEBMIN_ALLOW_CIDR="$WEBMIN_ALLOW_CIDR" \
+    PHP_FPM_MAX_CHILDREN="$PHP_FPM_MAX_CHILDREN" \
+    MARIADB_BUFFER_POOL="$MARIADB_BUFFER_POOL" \
+    JOURNAL_MAX_USE="$JOURNAL_MAX_USE" \
+    bash -s << 'INNER_EOF'
+set -Eeuo pipefail
+
+# 1. Webmin Hardening & Memory Reduction
+if [ -f /etc/webmin/miniserv.conf ]; then
+  sed -i '/^allow=/d; /^preload=/d; /^denyusers=/d' /etc/webmin/miniserv.conf
+  {
+    echo "allow=127.0.0.1 ${WEBMIN_ALLOW_CIDR}"
+    echo "denyusers=root"
+    echo "preload="
+  } >> /etc/webmin/miniserv.conf
+  systemctl restart webmin 2>/dev/null || true
+fi
+
+# 2. Top-Priority SSH Include Alignment
+if [ -f /etc/ssh/sshd_config ] && [ -d /etc/ssh/sshd_config.d ]; then
+  sed -i '/^Include \/etc\/ssh\/sshd_config\.d\/\*\.conf/d' /etc/ssh/sshd_config
+  sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
+  sshd -t 2>/dev/null && systemctl reload ssh 2>/dev/null || true
+fi
+
+# 3. PHP 8.6 FPM Ondemand Cap & Purge Leftover PHP 8.4
+FPM_POOL="/etc/php/8.6/fpm/pool.d/www.conf"
+if [ -f "$FPM_POOL" ]; then
+  sed -i -E \
+    -e 's/^;?pm\s*=.*/pm = ondemand/' \
+    -e "s/^;?pm\.max_children\s*=.*/pm.max_children = ${PHP_FPM_MAX_CHILDREN}/" \
+    -e 's/^;?pm\.process_idle_timeout\s*=.*/pm.process_idle_timeout = 10s/' \
+    -e 's/^;?pm\.max_requests\s*=.*/pm.max_requests = 500/' \
+    "$FPM_POOL"
+  if php-fpm8.6 -t >/dev/null 2>&1; then
+    systemctl restart php8.6-fpm
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y 'php8.4-*' >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get autoremove -y >/dev/null 2>&1 || true
+  fi
+fi
+
+# 4. MariaDB Memory Cap
+if [ -d /etc/mysql/mariadb.conf.d ] && systemctl is-active --quiet mariadb 2>/dev/null; then
+  cat > /etc/mysql/mariadb.conf.d/99-lxc-memory.cnf <<MDB # -p /etc/systemd/journald.conf.d 5. Journald Limit MDB Size [mysqld] cat fi innodb_buffer_pool_size="${MARIADB_BUFFER_POOL}" mariadb max_connections="30" max_heap_table_size="16M" mkdir performance_schema="OFF" restart systemctl table_open_cache="128" tmp_table_size="16M"> /etc/systemd/journald.conf.d/99-lxc-limit.conf <<JRN 2 JRN RuntimeMaxUse="50M" SystemMaxUse="${JOURNAL_MAX_USE}" [Journal] restart systemctl systemd-journald>/dev/null || true
+INNER_EOF
+
+  sleep 1
+  ram_after=$(pct exec "$ct" -- free -m 2>/dev/null | awk '/^Mem:/{print $3"MB"}')
+  printf "%-6s %-18s %-12s %-12s %-28s\n" "$ct" "${name:-N/A}" "${ram_before:-N/A}" "${ram_after:-N/A}" "PATCHED"
+done
+EOF
+bash /tmp/patch-existing-fleet.sh && rm -f /tmp/patch-existing-fleet.sh

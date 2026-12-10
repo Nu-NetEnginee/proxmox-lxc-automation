@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-cat << 'EOF' > /tmp/run2.sh
+cat << 'EOF' > /tmp/02-harden-upgrade-ct.sh
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
 # ==============================================================================
-# Script 02: PHP 8.6 FPM (MPM Event) Migration & Layered OS/Runtime Hardening
+# Script 02: PHP 8.6 FPM (MPM Event) Migration, Memory Tuning & Layered Hardening
 # ==============================================================================
 CTID="101"
 BASE_DOMAIN="example.com"
@@ -12,6 +12,13 @@ SSH_PORT="2222"
 WEBMIN_PORT="10000"
 SSH_ALLOW_CIDR="10.0.0.0/8"
 WEBMIN_ALLOW_CIDR="10.10.0.0/16 192.168.100.0/24"
+SSH_PUBKEY=""
+
+# Per-Container Memory & Disk Footprint Targets (Sized for 25+ CTs on 30GB Host)
+PHP_MEMORY_LIMIT="256M"
+PHP_FPM_MAX_CHILDREN="6"
+MARIADB_BUFFER_POOL="128M"
+JOURNAL_MAX_USE="100M"
 
 # --- Internal Execution Logic (Do Not Edit Below) ---
 pct status "$CTID" >/dev/null 2>&1 || { echo "[ABORT] CTID $CTID not found."; exit 1; }
@@ -28,6 +35,11 @@ if pct exec "$CTID" -- env \
   WEBMIN_PORT="$WEBMIN_PORT" \
   SSH_ALLOW_CIDR="$SSH_ALLOW_CIDR" \
   WEBMIN_ALLOW_CIDR="$WEBMIN_ALLOW_CIDR" \
+  SSH_PUBKEY="$SSH_PUBKEY" \
+  PHP_MEMORY_LIMIT="$PHP_MEMORY_LIMIT" \
+  PHP_FPM_MAX_CHILDREN="$PHP_FPM_MAX_CHILDREN" \
+  MARIADB_BUFFER_POOL="$MARIADB_BUFFER_POOL" \
+  JOURNAL_MAX_USE="$JOURNAL_MAX_USE" \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   bash -s << 'INNER_EOF'
 set -Eeuo pipefail
@@ -62,14 +74,28 @@ a2enmod mpm_event proxy proxy_fcgi setenvif headers
 a2enconf php8.6-fpm
 systemctl enable --now php8.6-fpm
 
-# 2. PHP 8.6 FPM Runtime Hardening
+# 2. PHP 8.6 FPM Runtime Hardening & Worker Memory Cap
 PHP_INI="/etc/php/8.6/fpm/php.ini"
-sed -i 's/^;\?upload_max_filesize = .*/upload_max_filesize = 32M/; s/^;\?post_max_size = .*/post_max_size = 32M/; s/^;\?memory_limit = .*/memory_limit = 256M/' "$PHP_INI"
+sed -i "s/^;\?upload_max_filesize = .*/upload_max_filesize = 32M/; s/^;\?post_max_size = .*/post_max_size = 32M/; s/^;\?memory_limit = .*/memory_limit = ${PHP_MEMORY_LIMIT}/" "$PHP_INI"
 sed -i 's/^;\?expose_php = .*/expose_php = Off/; s/^;\?allow_url_include = .*/allow_url_include = Off/' "$PHP_INI"
 sed -i 's/^;\?disable_functions =.*/disable_functions = exec,passthru,shell_exec,system,proc_open,popen,parse_ini_file,show_source/' "$PHP_INI"
+
+FPM_POOL="/etc/php/8.6/fpm/pool.d/www.conf"
+if [ -f "$FPM_POOL" ]; then
+  sed -i -E \
+    -e 's/^;?pm\s*=.*/pm = ondemand/' \
+    -e "s/^;?pm\.max_children\s*=.*/pm.max_children = ${PHP_FPM_MAX_CHILDREN}/" \
+    -e 's/^;?pm\.process_idle_timeout\s*=.*/pm.process_idle_timeout = 10s/' \
+    -e 's/^;?pm\.max_requests\s*=.*/pm.max_requests = 500/' \
+    "$FPM_POOL"
+fi
 php-fpm8.6 -t && systemctl restart php8.6-fpm
 
-# 3. Apache2 Security Headers & Server Masking
+# 3. MariaDB & Systemd Journal Memory/Disk Footprint Tuning
+mkdir -p /etc/mysql/mariadb.conf.d
+cat > /etc/mysql/mariadb.conf.d/99-lxc-memory.cnf <<MDB -p /etc/systemd/journald.conf.d MDB [mysqld] cat innodb_buffer_pool_size="${MARIADB_BUFFER_POOL}" max_connections="30" max_heap_table_size="16M" mkdir performance_schema="OFF" table_open_cache="128" tmp_table_size="16M"> /etc/systemd/journald.conf.d/99-lxc-limit.conf <<JRN 2 JRN RuntimeMaxUse="50M" SystemMaxUse="${JOURNAL_MAX_USE}" [Journal] restart systemctl systemd-journald>/dev/null || true
+
+# 4. Apache2 Security Headers & Server Masking
 cat > /etc/apache2/conf-available/security-hardening.conf <<'APACHE'
 ServerTokens Prod
 ServerSignature Off
@@ -81,7 +107,7 @@ APACHE
 a2enconf security-hardening >/dev/null
 apachectl configtest
 
-# 4. UFW Firewall Hardening (Scoped SSH & Webmin CIDRs)
+# 5. UFW Firewall Hardening (Scoped SSH & Webmin CIDRs)
 [ ! -f /proc/net/if_inet6 ] && sed -i 's/^IPV6=.*/IPV6=no/' /etc/default/ufw
 ufw default deny incoming
 ufw default allow outgoing
@@ -95,73 +121,35 @@ for cidr in $WEBMIN_ALLOW_CIDR; do
 done
 ufw --force enable
 
-# 5. Fail2ban Intrusion Prevention (SSH & Apache Auth)
+# 6. Fail2ban Intrusion Prevention (SSH & Apache Auth)
 BACKEND="auto"; [ ! -f /var/log/auth.log ] && BACKEND="systemd"
-cat > /etc/fail2ban/jail.local <<F2B
-[DEFAULT]
-bantime = 1h
-findtime = 10m
-maxretry = 5
+cat > /etc/fail2ban/jail.local <<F2B "$NEW_USER" "$SSH_PUBKEY" "${USER_HOME}/.ssh" "${USER_HOME}/.ssh/authorized_keys" # & && (Top-Priority --now -Fqx -d: -f6) -n -p 7. Daemon F2B Hardening Include), PASS_AUTH="yes" SSH Socket Systemd USER_HOME="$(getent" Webmin [ [DEFAULT] [apache-auth] [sshd] ]; backend="${BACKEND}" bantime="2h" cut echo enable enabled="true" fail2ban findtime="10m" grep if logpath="/var/log/apache2/*error.log" maxretry="5" mkdir passwd port="http,https" restart systemctl then touch | ||>> "${USER_HOME}/.ssh/authorized_keys"
+  chmod 700 "${USER_HOME}/.ssh"
+  chmod 600 "${USER_HOME}/.ssh/authorized_keys"
+  chown -R "${NEW_USER}:${NEW_USER}" "${USER_HOME}/.ssh"
+  PASS_AUTH="no"
+fi
 
-[sshd]
-enabled = true
-port = ${SSH_PORT}
-backend = ${BACKEND}
-maxretry = 3
-bantime = 2h
-
-[apache-auth]
-enabled = true
-port = http,https
-logpath = /var/log/apache2/*error.log
-maxretry = 5
-F2B
-systemctl enable --now fail2ban && systemctl restart fail2ban
-
-# 6. SSH Daemon, Systemd Socket Activation & Webmin Hardening
 mkdir -p /etc/ssh/sshd_config.d
-grep -q '^Include /etc/ssh/sshd_config.d/\*\.conf' /etc/ssh/sshd_config || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
+sed -i '/^Include \/etc\/ssh\/sshd_config\.d\/\*\.conf/d' /etc/ssh/sshd_config
+sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
 sed -i 's/^#*PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
-cat > /etc/ssh/sshd_config.d/99-hardening.conf <<SSH
-Port ${SSH_PORT}
-PermitRootLogin no
-PermitEmptyPasswords no
-MaxAuthTries 3
-LoginGraceTime 30
-X11Forwarding no
-AllowAgentForwarding no
-ClientAliveInterval 300
-ClientAliveCountMax 2
-AllowUsers ${NEW_USER}
-SSH
-
-if systemctl list-unit-files ssh.socket >/dev/null 2>&1; then
+cat > /etc/ssh/sshd_config.d/99-hardening.conf <<SSH ${NEW_USER} ${PASS_AUTH} ${SSH_PORT} 2 3 30 300 AllowAgentForwarding AllowUsers ClientAliveCountMax ClientAliveInterval LoginGraceTime MaxAuthTries PasswordAuthentication PermitEmptyPasswords PermitRootLogin Port PubkeyAuthentication SSH X11Forwarding if list-unit-files no ssh.socket systemctl yes>/dev/null 2>&1; then
   mkdir -p /etc/systemd/system/ssh.socket.d
-  cat > /etc/systemd/system/ssh.socket.d/override.conf <<SOCKET
-[Socket]
-ListenStream=
-ListenStream=${SSH_PORT}
-SOCKET
-  systemctl daemon-reload
-  systemctl enable ssh.socket >/dev/null 2>&1 || true
+  cat > /etc/systemd/system/ssh.socket.d/override.conf <<SOCKET ListenStream="ListenStream=${SSH_PORT}" SOCKET [Socket] daemon-reload enable ssh.socket systemctl>/dev/null 2>&1 || true
 fi
 
-if [ -f /etc/webmin/miniserv.conf ] && grep -q '^allow=' /etc/webmin/miniserv.conf; then
-  for cidr in $WEBMIN_ALLOW_CIDR; do
-    grep -Fq "$cidr" /etc/webmin/miniserv.conf || sed -i "s|^allow=\(.*\)|allow=\1 ${cidr}|" /etc/webmin/miniserv.conf
-  done
+if [ -f /etc/webmin/miniserv.conf ]; then
+  sed -i '/^allow=/d; /^preload=/d; /^denyusers=/d' /etc/webmin/miniserv.conf
+  {
+    echo "allow=127.0.0.1 ${WEBMIN_ALLOW_CIDR}"
+    echo "denyusers=root"
+    echo "preload="
+  } >> /etc/webmin/miniserv.conf
 fi
 
-# 7. Kernel Sysctl Hardening & Conflict-Free Service Restarts
-cat > /etc/sysctl.d/99-lxc-hardening.conf <<SYSCTL
-net.ipv4.conf.all.rp_filter = 1
-net.ipv4.conf.default.rp_filter = 1
-net.ipv4.conf.all.accept_redirects = 0
-net.ipv4.conf.default.accept_redirects = 0
-net.ipv4.conf.all.send_redirects = 0
-net.ipv4.icmp_echo_ignore_broadcasts = 1
-SYSCTL
-sysctl --system >/dev/null 2>&1 || true
+# 8. Kernel Sysctl Hardening & Conflict-Free Service Restarts
+cat > /etc/sysctl.d/99-lxc-hardening.conf <<SYSCTL --system SYSCTL net.ipv4.conf.all.accept_redirects="0" net.ipv4.conf.all.rp_filter="1" net.ipv4.conf.all.send_redirects="0" net.ipv4.conf.default.accept_redirects="0" net.ipv4.conf.default.rp_filter="1" net.ipv4.icmp_echo_ignore_broadcasts="1" sysctl>/dev/null 2>&1 || true
 
 sshd -t
 if systemctl list-unit-files ssh.socket >/dev/null 2>&1; then
@@ -181,13 +169,13 @@ systemctl start apache2
 systemctl restart mariadb webmin
 systemctl enable --now unattended-upgrades 2>/dev/null || true
 
-# 8. PHP-FPM Runtime Verification via HTTP
+# 9. PHP-FPM Runtime Verification via HTTP & Legacy PHP Cleanup
 VERIFY_FILE="/var/www/html/.php-check-$(date +%s).php"
 cat > "$VERIFY_FILE" <<'PHP'
 <?php
 echo PHP_VERSION;
 PHP
-HTTP_CODE=$(curl -s -o /tmp/php-check.out -w '%{http_code}' -H "Host: ${CT_DOMAIN}" "http://127.0.0.1/$(basename "$VERIFY_FILE")")
+HTTP_CODE=$(curl -s -o /tmp/php-check.out -w '%{http_code}' -H "Host: ${CT_DOMAIN}" "[http://127.0.0.1/$(basename](http://127.0.0.1/$(basename) "$VERIFY_FILE")")
 PHP_VERSION_HTTP=$(cat /tmp/php-check.out 2>/dev/null || true)
 rm -f "$VERIFY_FILE" /tmp/php-check.out
 
@@ -196,11 +184,12 @@ echo "PHP Runtime : $PHP_VERSION_HTTP"
 [[ "$HTTP_CODE" == "200" ]] || { echo "[ABORT] HTTP check failed with code $HTTP_CODE"; exit 1; }
 [[ "$PHP_VERSION_HTTP" == 8.6* ]] || { echo "[ABORT] Unexpected PHP runtime version: $PHP_VERSION_HTTP"; exit 1; }
 
+apt-get purge -y 'php8.4-*' 2>/dev/null || true
 apt-get autoremove -y && apt-get clean
 rm -f /var/webmin/modules/system-status/* /var/webmin/modules/package-updates/* 2>/dev/null || true
 find /etc/webmin /usr/share/webmin -name 'collectinfo.pl' -exec perl {} \; 2>/dev/null || true
 
-cat <<META > /tmp/meta.env
+cat <<META> /tmp/meta.env
 META_OS="$(grep PRETTY_NAME /etc/os-release | cut -d'"' -f2 | sed 's/Debian GNU\/Linux /debian /')"
 META_APACHE="$(apache2 -v | head -n1 | sed -E 's|.*Apache/([0-9.]+).*|\1|')"
 META_WEBMIN="$(cat /etc/webmin/version 2>/dev/null || dpkg-query -W -f='${Version}' webmin 2>/dev/null)"
@@ -226,7 +215,7 @@ then
 - repository db : custom repo mariadb ${MDB_MM} (active ${META_MDB})
 
 ### Changelog
-- **$(date +%F):** Initial provisioning (\`${IP_ONLY}\`, domain \`${CT_DOMAIN}\`, admin \`${NEW_USER}\`), full system upgrade, PHP CLI & FPM migration to ${META_PHP} (Apache MPM Event), and layered hardening (UFW scoped SSH/Webmin, Fail2ban SSH & Apache, SSH socket & AllowUsers, PHP/Apache security headers, unattended-upgrades)."
+- **$(date +%F):** Initial provisioning (\`${IP_ONLY}\`, domain \`${CT_DOMAIN}\`, admin \`${NEW_USER}\`), full system upgrade, PHP CLI & FPM migration to ${META_PHP} (Apache MPM Event), memory footprint tuning (MariaDB ${MARIADB_BUFFER_POOL}, PHP-FPM ondemand max${PHP_FPM_MAX_CHILDREN}, Webmin preload off), and layered hardening."
 
   pct reboot "$CTID"
   sleep 3
@@ -236,4 +225,4 @@ else
   echo "[FAILED] Check error output above."
 fi
 EOF
-bash /tmp/run2.sh && rm -f /tmp/run2.sh
+bash /tmp/02-harden-upgrade-ct.sh && rm -f /tmp/02-harden-upgrade-ct.sh

@@ -22,5 +22,16 @@ jobs:
       - name: Verify ShellCheck version
         run: shellcheck --version
 
-      - name: Lint all shell scripts
-        run: find scripts -type f -name '*.sh' -exec shellcheck -x -S warning {} +
+      - name: Lint all shell scripts (including heredoc-wrapped scripts)
+        run: |
+          shopt -s globstar
+          mkdir -p /tmp/lint-scripts
+          for f in scripts/**/*.sh; do
+            base=$(basename "$f")
+            if grep -q "^cat << 'EOF' > /tmp/" "$f"; then
+              sed -n "/^cat << 'EOF' > \/tmp\//,/^EOF$/{ /^cat << 'EOF'/d; /^EOF$/d; p; }" "$f" > "/tmp/lint-scripts/$base"
+            else
+              cp "$f" "/tmp/lint-scripts/$base"
+            fi
+          done
+          shellcheck -x -S warning /tmp/lint-scripts/*.sh

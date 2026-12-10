@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
+cat << 'EOF' > /tmp/check-webmin.sh
+#!/usr/bin/env bash
 # Fleet-wide Webmin Service & Endpoint Health Check for Proxmox LXC
 set -uo pipefail
+
+[[ $EUID -eq 0 ]] || { echo "[ERROR] Run this script as root on the Proxmox VE host."; exit 1; }
 
 printf "%-6s %-18s %-16s %-7s %-14s %-22s\n" "CTID" "HOSTNAME" "IP_ADDRESS" "PORT" "SERVICE" "WEB_CHECK"
 printf "%-6s %-18s %-16s %-7s %-14s %-22s\n" "----" "--------" "----------" "----" "-------" "---------"
@@ -18,7 +22,7 @@ for ct in "${CT_LIST[@]}"; do
     continue
   fi
 
-  if [ -z "$ip" ] || [ "$ip" = "dhcp" ]; then
+  if [ -z "$ip" ] \vert{}\vert{} [ "$ip" = "dhcp" ]; then
     ip=$(pct exec "$ct" -- hostname -I 2>/dev/null | awk '{print $1}')
   fi
 
@@ -34,7 +38,7 @@ for ct in "${CT_LIST[@]}"; do
   [ "$ssl" = "0" ] && proto="http"
 
   svc=$(pct exec "$ct" -- systemctl is-active webmin 2>/dev/null | tr -d '\r' || echo "inactive")
-  code=$(curl -k -s -o /dev/null -w "%{http_code}" --connect-timeout 2 --max-time 4 "${proto}://${ip}:${port}/" 2>/dev/null || echo "000")
+  code=$(curl -k -s -o /dev/null -w "\%{http_code}" --connect-timeout 2 --max-time 4 "${proto}://${ip}:${port}/" 2>/dev/null || echo "000")
 
   case "$code" in
     200|302) web_status="ONLINE (HTTP $code)" ;;
@@ -45,3 +49,5 @@ for ct in "${CT_LIST[@]}"; do
 
   printf "%-6s %-18s %-16s %-7s %-14s %-22s\n" "$ct" "${name:-N/A}" "${ip:--}" "$port" "$svc" "$web_status"
 done
+EOF
+bash /tmp/check-webmin.sh && rm -f /tmp/check-webmin.sh
