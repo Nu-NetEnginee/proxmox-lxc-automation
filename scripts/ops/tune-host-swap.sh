@@ -38,8 +38,9 @@ mapfile -t CT_LIST < <(pct list | awk 'NR>1 {print $1}' | sort -n)
 
 ORDER=1
 for ct in "${CT_LIST[@]}"; do
-  if pct config "$ct" \vert{} grep -q '^template: 1' \vert{}\vert{} is_excluded "$ct"; then
-    echo "  - Skipping CT ${ct}"
+  cfg=$(pct config "$ct" 2>/dev/null || true)
+  if grep -qE '^(template: 1|lock:)' <<< "$cfg" || is_excluded "$ct"; then
+    echo "  - Skipping CT ${ct} (template/locked/excluded)"
     continue
   fi
   pct set "$ct" -swap "$CT_SWAP_MB" -startup "order=${ORDER},up=${BOOT_DELAY_SEC}"

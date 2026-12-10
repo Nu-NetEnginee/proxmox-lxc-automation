@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 cat << 'EOF' > /tmp/patch-existing-fleet.sh
 #!/usr/bin/env bash
-set -Eeuo pipefail
+set -uo pipefail
 
 # ==============================================================================
-# Ops Fleet Patch: Retrofit Memory Limits & Webmin/SSH Hardening to Active CTs
+# Ops Fleet Patch: Retrofit Memory Limits & Webmin/SSH Hardening to LXC Fleet
 # ==============================================================================
 WEBMIN_ALLOW_CIDR="10.10.0.0/16 192.168.100.0/24"
 EXCLUDE_CTIDS="9000"
+PATCH_STOPPED=0
 PHP_FPM_MAX_CHILDREN="6"
 MARIADB_BUFFER_POOL="128M"
 JOURNAL_MAX_USE="100M"
@@ -28,21 +29,34 @@ printf "%-6s %-18s %-12s %-12s %-28s\n" "----" "--------" "----------" "--------
 mapfile -t CT_LIST < <(pct list | awk 'NR>1 {print $1}' | sort -n)
 
 for ct in "${CT_LIST[@]}"; do
-  if is_excluded "$ct" || pct config "$ct" | grep -q '^template: 1'; then
+  cfg=$(pct config "$ct" 2>/dev/null || true)
+  name=$(awk -F': ' '/^hostname:/{print $2}' <<< "$cfg")
+
+  if grep -qE '^(template: 1|lock:)' <<< "$cfg" || is_excluded "$ct"; then
+    printf "%-6s %-18s %-12s %-12s %-28s\n" "$ct" "${name:-N/A}" "-" "-" "SKIPPED (locked/template)"
     continue
   fi
 
   status=$(pct status "$ct" | awk '{print $2}')
-  name=$(pct config "$ct" | awk -F': ' '/^hostname:/{print $2}')
+  was_stopped=0
 
   if [ "$status" != "running" ]; then
-    printf "%-6s %-18s %-12s %-12s %-28s\n" "$ct" "${name:-N/A}" "-" "-" "SKIPPED ($status)"
-    continue
+    if [ "$PATCH_STOPPED" -eq 1 ]; then
+      was_stopped=1
+      pct start "$ct" >/dev/null 2>&1 || {
+        printf "%-6s %-18s %-12s %-12s %-28s\n" "$ct" "${name:-N/A}" "-" "-" "FAILED (start error)"
+        continue
+      }
+      for _ in $(seq 1 20); do pct exec "$ct" -- true 2>/dev/null && break; sleep 1; done
+    else
+      printf "%-6s %-18s %-12s %-12s %-28s\n" "$ct" "${name:-N/A}" "-" "-" "SKIPPED ($status)"
+      continue
+    fi
   fi
 
   ram_before=$(pct exec "$ct" -- free -m 2>/dev/null | awk '/^Mem:/{print $3"MB"}')
 
-  pct exec "$ct" -- env \
+  if pct exec "$ct" -- env \
     WEBMIN_ALLOW_CIDR="$WEBMIN_ALLOW_CIDR" \
     PHP_FPM_MAX_CHILDREN="$PHP_FPM_MAX_CHILDREN" \
     MARIADB_BUFFER_POOL="$MARIADB_BUFFER_POOL" \
@@ -50,7 +64,7 @@ for ct in "${CT_LIST[@]}"; do
     bash -s << 'INNER_EOF'
 set -Eeuo pipefail
 
-# 1. Webmin Hardening & Memory Reduction
+# 1. Webmin Hardening & Memory Reduction (Disable Perl Preload)
 if [ -f /etc/webmin/miniserv.conf ]; then
   sed -i '/^allow=/d; /^preload=/d; /^denyusers=/d' /etc/webmin/miniserv.conf
   {
@@ -107,10 +121,19 @@ RuntimeMaxUse=50M
 JRN
 systemctl restart systemd-journald 2>/dev/null || true
 INNER_EOF
-
-  sleep 1
-  ram_after=$(pct exec "$ct" -- free -m 2>/dev/null | awk '/^Mem:/{print $3"MB"}')
-  printf "%-6s %-18s %-12s %-12s %-28s\n" "$ct" "${name:-N/A}" "${ram_before:-N/A}" "${ram_after:-N/A}" "PATCHED"
+  then
+    sleep 1
+    ram_after=$(pct exec "$ct" -- free -m 2>/dev/null | awk '/^Mem:/{print $3"MB"}')
+    if [ "$was_stopped" -eq 1 ]; then
+      pct shutdown "$ct" --timeout 30 >/dev/null 2>&1 || pct stop "$ct" >/dev/null 2>&1 || true
+      printf "%-6s %-18s %-12s %-12s %-28s\n" "$ct" "${name:-N/A}" "${ram_before:-N/A}" "${ram_after:-N/A}" "PATCHED (re-stopped)"
+    else
+      printf "%-6s %-18s %-12s %-12s %-28s\n" "$ct" "${name:-N/A}" "${ram_before:-N/A}" "${ram_after:-N/A}" "PATCHED (running)"
+    fi
+  else
+    [ "$was_stopped" -eq 1 ] && pct stop "$ct" >/dev/null 2>&1 || true
+    printf "%-6s %-18s %-12s %-12s %-28s\n" "$ct" "${name:-N/A}" "${ram_before:-N/A}" "-" "FAILED (check CT)"
+  fi
 done
 EOF
 bash /tmp/patch-existing-fleet.sh && rm -f /tmp/patch-existing-fleet.sh
