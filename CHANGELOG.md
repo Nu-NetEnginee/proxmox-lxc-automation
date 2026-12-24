@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-24
+
+### Changed
+- Scripts 01 and 02 ask for per-container values at runtime; passwords are no longer stored in files.
+- All script prompts and comments are in English.
+- `patch-existing-fleet.sh` asks for the Webmin subnet and a confirmation before changing containers.
+
+### Fixed
+- SSH host keys are regenerated for each cloned container.
+- Exit status and temporary file cleanup in script 01.
+- Syntax and HTTP code output in `check-webmin.sh`.
+- `tune-host-swap.sh` no longer fails when `/etc/sysctl.conf` is absent (Debian 13).
+- Script 02 no longer evaluates container data on the host.
+
 ## [1.1.1] - 2026-12-10
 
 ### Fixed

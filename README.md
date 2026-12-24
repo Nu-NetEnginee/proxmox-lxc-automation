@@ -51,7 +51,7 @@ bash scripts/provisioning/01-provision-lxc.sh
 ```
 
 ### 2. Migrate to PHP 8.6 FPM, Tune Memory & Harden
-Set `CTID`, `BASE_DOMAIN`, `SSH_PORT`, `WEBMIN_PORT`, `SSH_ALLOW_CIDR`, `WEBMIN_ALLOW_CIDR`, and optional `SSH_PUBKEY` in `scripts/provisioning/02-harden-upgrade-ct.sh`, then run on the Proxmox host:
+The script asks for CTID, domain and the allowed SSH/Webmin subnets. `SSH_PORT`, `WEBMIN_PORT` and the optional `SSH_PUBKEY` are set inside `scripts/provisioning/02-harden-upgrade-ct.sh`. Run on the Proxmox host:
 
 ```bash
 bash scripts/provisioning/02-harden-upgrade-ct.sh

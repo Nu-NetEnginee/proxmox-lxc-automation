@@ -27,7 +27,7 @@ cp -a /etc/pve/lxc/*.conf "$BACKUP_DIR/" 2>/dev/null || true
 echo "[0/3] Backed up container configs to ${BACKUP_DIR}"
 
 echo "[1/3] Locking kernel vm.swappiness=${TARGET_SWAPPINESS}..."
-sed -i '/^vm\.swappiness/d' /etc/sysctl.conf
+if [ -f /etc/sysctl.conf ]; then sed -i '/^vm\.swappiness/d' /etc/sysctl.conf; fi
 cat << SYSCTL > /etc/sysctl.d/99-proxmox-swap.conf
 vm.swappiness=${TARGET_SWAPPINESS}
 SYSCTL

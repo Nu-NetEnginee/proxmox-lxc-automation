@@ -6,7 +6,6 @@ set -uo pipefail
 # ==============================================================================
 # Ops Fleet Patch: Retrofit Memory Limits & Webmin/SSH Hardening to LXC Fleet
 # ==============================================================================
-WEBMIN_ALLOW_CIDR="10.10.0.0/16 192.168.100.0/24"
 EXCLUDE_CTIDS="9000"
 PATCH_STOPPED=0
 PHP_FPM_MAX_CHILDREN="6"
@@ -22,6 +21,18 @@ is_excluded() {
   done
   return 1
 }
+
+ask() {
+  local v=""
+  while [[ -z "$v" ]]; do read -rp "$2: " v || exit 1; done
+  printf -v "$1" '%s' "$v"
+}
+echo "WARNING: this script changes ALL running containers."
+ask WEBMIN_ALLOW_CIDR "Subnets allowed to reach Webmin (space-separated)"
+python3 -c 'import sys,ipaddress; [ipaddress.ip_network(x, strict=False) for x in sys.argv[1].split()]' \
+  "$WEBMIN_ALLOW_CIDR" 2>/dev/null || { echo "[ABORT] Invalid subnet format."; exit 1; }
+ask CONFIRM "Type YES to continue"
+[[ "$CONFIRM" == "YES" ]] || { echo "Cancelled."; exit 1; }
 
 printf "%-6s %-18s %-12s %-12s %-28s\n" "CTID" "HOSTNAME" "RAM_BEFORE" "RAM_AFTER" "STATUS"
 printf "%-6s %-18s %-12s %-12s %-28s\n" "----" "--------" "----------" "---------" "------"

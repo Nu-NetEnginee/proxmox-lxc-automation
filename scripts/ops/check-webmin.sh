@@ -38,7 +38,7 @@ for ct in "${CT_LIST[@]}"; do
   [ "$ssl" = "0" ] && proto="http"
 
   svc=$(pct exec "$ct" -- systemctl is-active webmin 2>/dev/null | tr -d '\r' || echo "inactive")
-  code=$(curl -k -s -o /dev/null -w "\%{http_code}" --connect-timeout 2 --max-time 4 "${proto}://${ip}:${port}/" 2>/dev/null || echo "000")
+  code=$(curl -k -s -o /dev/null -w "%{http_code}" --connect-timeout 2 --max-time 4 "${proto}://${ip}:${port}/" 2>/dev/null || echo "000")
 
   case "$code" in
     200|302) web_status="ONLINE (HTTP $code)" ;;

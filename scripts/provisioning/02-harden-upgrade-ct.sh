@@ -6,12 +6,20 @@ set -Eeuo pipefail
 # ==============================================================================
 # Script 02: PHP 8.6 FPM (MPM Event) Migration, Memory Tuning & Layered Hardening
 # ==============================================================================
-CTID="101"
-BASE_DOMAIN="example.com"
+# Asked at runtime to avoid hitting the wrong CT and to keep real subnets out of the repo
+ask() {
+  local v=""
+  while [[ -z "$v" ]]; do read -rp "$2: " v || exit 1; done
+  printf -v "$1" '%s' "$v"
+}
+ask CTID              "CTID to harden"
+ask BASE_DOMAIN       "Domain (same as in script 01)"
+ask SSH_ALLOW_CIDR    "Subnet allowed to SSH (e.g. 192.0.2.0/24)"
+ask WEBMIN_ALLOW_CIDR "Subnets allowed to reach Webmin (space-separated)"
+python3 -c 'import sys,ipaddress; [ipaddress.ip_network(x, strict=False) for a in sys.argv[1:] for x in a.split()]' \
+  "$SSH_ALLOW_CIDR" "$WEBMIN_ALLOW_CIDR" 2>/dev/null || { echo "[ABORT] Invalid subnet format."; exit 1; }
 SSH_PORT="2222"
 WEBMIN_PORT="10000"
-SSH_ALLOW_CIDR="10.0.0.0/8"
-WEBMIN_ALLOW_CIDR="10.10.0.0/16 192.168.100.0/24"
 SSH_PUBKEY=""
 
 # Per-Container Memory & Disk Footprint Targets (Sized for 25+ CTs on 30GB Host)
@@ -270,7 +278,11 @@ META_MDB="$(mariadb -NBe 'SELECT VERSION();' | cut -d- -f1)"
 META
 INNER_EOF
 then
-  eval "$(pct exec "$CTID" -- cat /tmp/meta.env)"
+  # Data from the CT is read as plain text, never executed on the host
+  while IFS='=' read -r k v; do
+    v="${v#\"}"; v="${v%\"}"
+    case "$k" in META_OS|META_APACHE|META_WEBMIN|META_PHP|META_MDB) printf -v "$k" '%s' "$v" ;; esac
+  done < <(pct exec "$CTID" -- cat /tmp/meta.env)
   pct exec "$CTID" -- rm -f /tmp/meta.env
   # shellcheck disable=SC2154
   PHP_MM=$(echo "$META_PHP" | cut -d. -f1,2)

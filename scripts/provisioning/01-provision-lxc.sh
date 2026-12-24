@@ -10,30 +10,30 @@ TEMPLATE_ID="9000"
 DNS_SERVER="1.1.1.1"
 TIMEZONE="UTC"
 
-# Isian per CT ditanyakan saat jalan, jadi file ini tidak perlu diedit
+# Per-container values are asked at runtime, so this file needs no editing
 ask() {
   local v=""
   while [[ -z "$v" ]]; do read -rp "$2: " v || exit 1; done
   printf -v "$1" '%s' "$v"
 }
-ask CTID        "CTID baru (mis. 101)"
-ask CT_HOSTNAME "Hostname (mis. web-app-01)"
-ask CT_IP       "IP/CIDR (mis. 192.0.2.20/24)"
-ask CT_GW       "Gateway (mis. 192.0.2.1)"
-ask BASE_DOMAIN "Domain (mis. example.com)"
+ask CTID        "New CTID (e.g. 101)"
+ask CT_HOSTNAME "Hostname (e.g. web-app-01)"
+ask CT_IP       "IP/CIDR (e.g. 192.0.2.20/24)"
+ask CT_GW       "Gateway (e.g. 192.0.2.1)"
+ask BASE_DOMAIN "Domain (e.g. example.com)"
 
-# Password: ketik sendiri, atau tekan Enter untuk dibuatkan acak
-ACAK=""
+# Passwords: type your own, or press Enter to generate a random one
+GENERATED=""
 ask_pass() {
   local v=""
-  read -rsp "Password $2 (Enter = acak): " v || exit 1; echo
-  if [[ -z "$v" ]]; then v="$(openssl rand -hex 12)"; ACAK+="  $2 : $v"$'\n'; fi
+  read -rsp "Password for $2 (Enter = random): " v || exit 1; echo
+  if [[ -z "$v" ]]; then v="$(openssl rand -hex 12)"; GENERATED+="  $2 : $v"$'\n'; fi
   printf -v "$1" '%s' "$v"
 }
-ask_pass ROOT_PASS    "root CT"
-ask_pass USER_PASS    "admin CT"
-ask_pass DB_ROOT_PASS "root database"
-ask_pass DB_USER_PASS "user database"
+ask_pass ROOT_PASS    "CT root"
+ask_pass USER_PASS    "CT admin"
+ask_pass DB_ROOT_PASS "DB root"
+ask_pass DB_USER_PASS "DB user"
 
 # --- Internal Execution Logic (Do Not Edit Below) ---
 CT_HOSTNAME="${CT_HOSTNAME,,}"
@@ -130,7 +130,7 @@ hostnamectl set-hostname "$CT_HOSTNAME" 2>/dev/null || hostname "$CT_HOSTNAME"
 echo "$CT_HOSTNAME" > /etc/hostname
 timedatectl set-timezone "$TIMEZONE" 2>/dev/null || true
 
-# Kunci SSH server harus unik per CT (pct clone menyalin kunci milik template)
+# SSH host keys must be unique per CT (pct clone copies the template's keys)
 if command -v ssh-keygen >/dev/null; then
   rm -f /etc/ssh/ssh_host_*
   ssh-keygen -A
@@ -218,9 +218,9 @@ INNER_EOF
 
 echo ""
 echo "[OK] CT $CTID ($CT_DOMAIN | Admin: $NEW_USER | Webroot: /var/www/html) is ready for Script 02."
-if [ -n "$ACAK" ]; then
-  echo "Password acak (simpan di password manager, lalu ketik: clear):"
-  printf '%s' "$ACAK"
+if [ -n "$GENERATED" ]; then
+  echo "Generated passwords (save them to a password manager, then run: clear):"
+  printf '%s' "$GENERATED"
 fi
 EOF
 bash /tmp/01-provision-lxc.sh; rc=$?; rm -f /tmp/01-provision-lxc.sh; (exit $rc)
