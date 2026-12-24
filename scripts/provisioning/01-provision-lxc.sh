@@ -7,18 +7,33 @@ set -Eeuo pipefail
 # Script 01: Proxmox VE LXC Provisioning & Privilege Isolation
 # ==============================================================================
 TEMPLATE_ID="9000"
-CTID="101"
-CT_HOSTNAME="web-app-01"
-CT_IP="10.10.10.20/24"
-CT_GW="10.10.10.1"
 DNS_SERVER="1.1.1.1"
-BASE_DOMAIN="example.com"
 TIMEZONE="UTC"
 
-ROOT_PASS='CHANGE_ME_ROOT_PASS'
-USER_PASS='CHANGE_ME_USER_PASS'
-DB_ROOT_PASS='CHANGE_ME_DB_ROOT_PASS'
-DB_USER_PASS='CHANGE_ME_DB_USER_PASS'
+# Isian per CT ditanyakan saat jalan, jadi file ini tidak perlu diedit
+ask() {
+  local v=""
+  while [[ -z "$v" ]]; do read -rp "$2: " v || exit 1; done
+  printf -v "$1" '%s' "$v"
+}
+ask CTID        "CTID baru (mis. 101)"
+ask CT_HOSTNAME "Hostname (mis. web-app-01)"
+ask CT_IP       "IP/CIDR (mis. 192.0.2.20/24)"
+ask CT_GW       "Gateway (mis. 192.0.2.1)"
+ask BASE_DOMAIN "Domain (mis. example.com)"
+
+# Password: ketik sendiri, atau tekan Enter untuk dibuatkan acak
+ACAK=""
+ask_pass() {
+  local v=""
+  read -rsp "Password $2 (Enter = acak): " v || exit 1; echo
+  if [[ -z "$v" ]]; then v="$(openssl rand -hex 12)"; ACAK+="  $2 : $v"$'\n'; fi
+  printf -v "$1" '%s' "$v"
+}
+ask_pass ROOT_PASS    "root CT"
+ask_pass USER_PASS    "admin CT"
+ask_pass DB_ROOT_PASS "root database"
+ask_pass DB_USER_PASS "user database"
 
 # --- Internal Execution Logic (Do Not Edit Below) ---
 CT_HOSTNAME="${CT_HOSTNAME,,}"
@@ -29,7 +44,7 @@ NEW_USER="vps-${CT_HOSTNAME}"
 SECRET_FILE=""
 
 cleanup() {
-  [ -n "$SECRET_FILE" ] && rm -f "$SECRET_FILE"
+  if [ -n "$SECRET_FILE" ]; then rm -f "$SECRET_FILE"; fi
 }
 trap cleanup EXIT
 
@@ -37,10 +52,6 @@ trap cleanup EXIT
 [[ "$CTID" =~ ^[0-9]+$ ]] || { echo "[ABORT] CTID must be numeric."; exit 1; }
 [[ "$TEMPLATE_ID" =~ ^[0-9]+$ ]] || { echo "[ABORT] TEMPLATE_ID must be numeric."; exit 1; }
 [[ "$CT_HOSTNAME" =~ ^[a-z0-9]([a-z0-9-]{0,24}[a-z0-9])?$ ]] || { echo "[ABORT] Invalid hostname format."; exit 1; }
-
-for p in "$ROOT_PASS" "$USER_PASS" "$DB_ROOT_PASS" "$DB_USER_PASS"; do
-  [[ -n "$p" && "$p" != CHANGE_ME_* ]] || { echo "[ABORT] Replace all CHANGE_ME_* placeholders before running."; exit 1; }
-done
 
 python3 - "$CT_IP" "$CT_GW" << 'PY'
 import ipaddress, sys
@@ -107,7 +118,7 @@ set -Eeuo pipefail
 TEMP_CNF=""
 remote_cleanup() {
   rm -f /run/ct-provision-secrets
-  [ -n "$TEMP_CNF" ] && rm -f "$TEMP_CNF"
+  if [ -n "$TEMP_CNF" ]; then rm -f "$TEMP_CNF"; fi
 }
 trap remote_cleanup EXIT
 
@@ -118,6 +129,13 @@ systemctl stop apt-daily.service apt-daily-upgrade.service unattended-upgrades 2
 hostnamectl set-hostname "$CT_HOSTNAME" 2>/dev/null || hostname "$CT_HOSTNAME"
 echo "$CT_HOSTNAME" > /etc/hostname
 timedatectl set-timezone "$TIMEZONE" 2>/dev/null || true
+
+# Kunci SSH server harus unik per CT (pct clone menyalin kunci milik template)
+if command -v ssh-keygen >/dev/null; then
+  rm -f /etc/ssh/ssh_host_*
+  ssh-keygen -A
+  systemctl restart ssh 2>/dev/null || true
+fi
 sed -i "/\bdebian13\b/d; /\b${CT_HOSTNAME}\b/d" /etc/hosts
 echo "${IP_ONLY} ${CT_DOMAIN} ${CT_HOSTNAME}" >> /etc/hosts
 
@@ -200,5 +218,9 @@ INNER_EOF
 
 echo ""
 echo "[OK] CT $CTID ($CT_DOMAIN | Admin: $NEW_USER | Webroot: /var/www/html) is ready for Script 02."
+if [ -n "$ACAK" ]; then
+  echo "Password acak (simpan di password manager, lalu ketik: clear):"
+  printf '%s' "$ACAK"
+fi
 EOF
-bash /tmp/01-provision-lxc.sh && rm -f /tmp/01-provision-lxc.sh
+bash /tmp/01-provision-lxc.sh; rc=$?; rm -f /tmp/01-provision-lxc.sh; (exit $rc)
