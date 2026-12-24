@@ -22,7 +22,7 @@ for ct in "${CT_LIST[@]}"; do
     continue
   fi
 
-  if [ -z "$ip" ] \vert{}\vert{} [ "$ip" = "dhcp" ]; then
+  if [ -z "$ip" ] || [ "$ip" = "dhcp" ]; then
     ip=$(pct exec "$ct" -- hostname -I 2>/dev/null | awk '{print $1}')
   fi
 

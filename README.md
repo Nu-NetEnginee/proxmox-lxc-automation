@@ -44,7 +44,7 @@ Before running `01-provision-lxc.sh`, ensure your base Debian 13 LXC template (`
 All scripts use outer `cat << 'EOF'` wrappers so they can be executed directly from the Proxmox VE host CLI or pasted cleanly into the Proxmox Web Shell (`xterm.js`).
 
 ### 1. Provision a New Container
-Edit the configuration variables at the top of `scripts/provisioning/01-provision-lxc.sh` (`TEMPLATE_ID`, `CTID`, `CT_HOSTNAME`, `CT_IP`, `CT_GW`, `BASE_DOMAIN`, and replace all `CHANGE_ME_*` passwords), then run on the Proxmox host:
+Paste `scripts/provisioning/01-provision-lxc.sh` into the Proxmox shell or run it with `bash`. It asks for CTID, hostname, IP, gateway, domain and passwords (Enter = random password):
 
 ```bash
 bash scripts/provisioning/01-provision-lxc.sh
